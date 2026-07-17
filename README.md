@@ -50,12 +50,12 @@ upload/
     catalog/
       controller/payment/divit.php     # confirm / webhook / callback
       model/payment/divit.php          # getMethods + order <-> divit order id mapping
-      language/en-gb/payment/divit.php
+      language/{en-gb,zh-hk,zh-cn}/payment/divit.php
       view/template/payment/divit.twig
     admin/
       controller/payment/divit.php     # settings screen + save + install/uninstall
       model/payment/divit.php          # creates/drops divit_transaction table
-      language/en-gb/payment/divit.php
+      language/{en-gb,zh-hk,zh-cn}/payment/divit.php
       view/template/payment/divit.twig
 ```
 
