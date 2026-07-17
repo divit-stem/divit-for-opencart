@@ -1,0 +1,39 @@
+<div class="text-end">
+  <p class="text-start">{{ text_instruction }}</p>
+  <button type="button" id="button-confirm" class="btn btn-primary">Confirm &amp; Pay with divit</button>
+</div>
+
+<script type="text/javascript">
+// Offsite-redirect: create the divit order, then send the browser to divit.
+// Uses raw fetch (rather than data-oc-toggle) so we can act on json.redirect.
+document.querySelector('#button-confirm').addEventListener('click', function () {
+    const button = this;
+
+    button.disabled = true;
+    button.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i>';
+
+    fetch('{{ confirm }}', {
+        method: 'POST',
+        headers: {'X-Requested-With': 'XMLHttpRequest'}
+    })
+    .then(response => response.json())
+    .then(json => {
+        if (json.redirect) {
+            location.href = json.redirect;
+            return;
+        }
+
+        button.disabled = false;
+        button.innerHTML = 'Confirm & Pay with divit';
+
+        if (json.error) {
+            const alertEl = document.querySelector('#alert') || document.body;
+            alertEl.innerHTML = '<div class="alert alert-danger alert-dismissible">' + json.error + '<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>';
+        }
+    })
+    .catch(() => {
+        button.disabled = false;
+        button.innerHTML = 'Confirm & Pay with divit';
+    });
+});
+</script>
