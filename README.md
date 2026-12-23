@@ -177,6 +177,7 @@ that divit order, so no payment on it can be applied.
   that the notice is for a divit order created for that order; `confirm()`
   re-checks the order total after creating the divit order. Upgrade: copy the
   new `upload/extension/divit` files over the old ones. No database change.
+  Thanks to [kta1kri](https://github.com/kta1kri) for finding and reporting the issue.
 - **1.0.0** — first release.
 
 ## Refunds
