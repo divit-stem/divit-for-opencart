@@ -71,15 +71,22 @@ class Divit extends \Opencart\System\Engine\Model {
 	}
 
 	/**
-	 * Update the divit order id once it is known (e.g. from the webhook).
+	 * Whether confirm() saved this divit order id for this OpenCart order.
+	 * An order can have several rows if the shopper confirmed more than once.
 	 */
-	public function setDivitOrderId(int $order_id, string $divit_order_id): void {
-		$this->db->query("
-			UPDATE `" . DB_PREFIX . "divit_transaction`
-			SET `divit_order_id` = '" . $this->db->escape($divit_order_id) . "',
-			    `date_modified`  = NOW()
+	public function hasDivitOrderId(int $order_id, string $divit_order_id): bool {
+		if ($divit_order_id === '') {
+			return false;
+		}
+
+		$query = $this->db->query("
+			SELECT 1 FROM `" . DB_PREFIX . "divit_transaction`
 			WHERE `order_id` = '" . (int)$order_id . "'
+			  AND `divit_order_id` = '" . $this->db->escape($divit_order_id) . "'
+			LIMIT 1
 		");
+
+		return (bool)$query->num_rows;
 	}
 
 	/**

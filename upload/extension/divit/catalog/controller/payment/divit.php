@@ -12,8 +12,10 @@ namespace Opencart\Catalog\Controller\Extension\Divit\Payment;
  *   3. confirm()     creates the divit order (merchantRef = OpenCart order_id),
  *                    stores the divit order id, and returns the divit pay URL
  *                    for the browser to redirect to.
- *   4. webhook()     server-to-server: verifies X-DIVIT-SIGNATURE, and on
- *                    eventId==2001 marks the OpenCart order paid.
+ *   4. webhook()     server-to-server: verifies X-DIVIT-SIGNATURE, checks the
+ *                    notice is for a divit order confirm() saved for this
+ *                    order, and on eventId==2001 marks the OpenCart order paid
+ *                    only if the paid amount equals the order total in HKD.
  *   5. callback()    the shopper's browser return -> checkout success/failure.
  *
  * The exact divit contract mirrors the working divit Odoo plugin.
@@ -83,14 +85,7 @@ class Divit extends \Opencart\System\Engine\Controller {
 			}
 
 			// --- Amount in HKD cents (divit is HKD-only) ------------------
-			// $order_info['total'] is stored in the store default currency;
-			// convert to HKD then to integer cents.
-			$total_hkd = $this->currency->convert(
-				$order_info['total'],
-				$this->config->get('config_currency'),
-				'HKD'
-			);
-			$amount_cents = (int)round($total_hkd * 100);
+			$amount_cents = $this->orderAmountCents($order_info);
 
 			// --- Line items ----------------------------------------------
 			$order_products = $this->model_checkout_order->getProducts($order_id);
@@ -153,6 +148,21 @@ class Divit extends \Opencart\System\Engine\Controller {
 			}
 		}
 
+		// --- The order must still be the one divit was asked to collect ---
+		// While the order is at status 0, OpenCart's checkout/confirm.confirm
+		// rewrites it from the current cart. A request that lands while we wait
+		// for divit could swap in a bigger cart after we read the total. Read it
+		// again: if it changed, do not save this divit order, so a payment on it
+		// is never applied (webhook() only accepts divit orders saved here).
+		if (!$json) {
+			$order_info = $this->model_checkout_order->getOrder($order_id);
+
+			if (!$order_info || $this->orderAmountCents($order_info) !== $amount_cents) {
+				$this->log->write('divit: order ' . $order_id . ' changed while the divit order was being created; not saved.');
+				$json['error'] = $this->language->get('error_order');
+			}
+		}
+
 		if (!$json) {
 			$data = isset($response['data']) && is_array($response['data']) ? $response['data'] : [];
 
@@ -194,7 +204,10 @@ class Divit extends \Opencart\System\Engine\Controller {
 
 	/**
 	 * Server-to-server webhook. divit -> store.
-	 * Verifies X-DIVIT-SIGNATURE, then on eventId 2001 marks the order paid.
+	 * Verifies X-DIVIT-SIGNATURE and that the notice is for a divit order saved
+ * for this OpenCart order, then on eventId 2001 marks the order paid if the
+ * paid amount equals the order total. A refused notice leaves the status as
+ * it is and adds a note for the merchant.
 	 */
 	public function webhook(): void {
 		// 1. RAW body (must be read before any parsing for HMAC to match).
@@ -243,14 +256,22 @@ class Divit extends \Opencart\System\Engine\Controller {
 			return;
 		}
 
-		// Keep the divit order id up to date for reconciliation.
-		if ($divit_order_id) {
-			$this->model_extension_divit_payment_divit->setDivitOrderId($order_id, $divit_order_id);
+		// The notice must be for a divit order that confirm() created and saved
+		// for this OpenCart order. Never take the id from the notice itself.
+		if ($divit_order_id === '' || !$this->model_extension_divit_payment_divit->hasDivitOrderId($order_id, $divit_order_id)) {
+			$this->refuseNotice($order_info, $divit_order_id, $event_id, 'it is not a divit payment request created for this order');
+			return;
 		}
 
 		// eventId 2001 == paid.
 		if ($event_id === 2001) {
 			$success_status_id = (int)$this->config->get('payment_divit_order_status_id');
+
+			// ...and for the full order total, in HKD.
+			if (!$this->isOrderAmount($order_info, $event_data)) {
+				$this->refuseNotice($order_info, $divit_order_id, $event_id, 'the paid amount is not the order total');
+				return;
+			}
 
 			// Only advance if not already at/after the success status.
 			if ((int)$order_info['order_status_id'] != $success_status_id) {
@@ -282,6 +303,63 @@ class Divit extends \Opencart\System\Engine\Controller {
 		} else {
 			$this->response->redirect($this->url->link('checkout/failure', 'language=' . $this->config->get('config_language'), true));
 		}
+	}
+
+	/**
+	 * The order total in integer HKD cents, as sent to divit.
+	 * $order_info['total'] is stored in the store default currency.
+	 */
+	private function orderAmountCents(array $order_info): int {
+		$total_hkd = $this->currency->convert(
+			$order_info['total'],
+			$this->config->get('config_currency'),
+			'HKD'
+		);
+
+		return (int)round($total_hkd * 100);
+	}
+
+	/**
+	 * The notice amount (integer cents) and currency equal the order total.
+	 */
+	private function isOrderAmount(array $order_info, array $event_data): bool {
+		$paid = null;
+
+		foreach (['OrderAmount', 'orderAmount', 'totalAmount'] as $key) {
+			if (isset($event_data[$key]) && is_array($event_data[$key])) {
+				$paid = $event_data[$key];
+				break;
+			}
+		}
+
+		if (!$paid || !isset($paid['amount'], $paid['currency']) || !is_int($paid['amount'])) {
+			return false;
+		}
+
+		return $paid['currency'] === 'HKD' && $paid['amount'] === $this->orderAmountCents($order_info);
+	}
+
+	/**
+	 * A signed notice that is not applied. The order keeps its status; a note
+	 * on the order tells the merchant, because money may have been paid.
+	 */
+	private function refuseNotice(array $order_info, string $divit_order_id, int $event_id, string $reason): void {
+		$order_id = (int)$order_info['order_id'];
+
+		$this->log->write('divit: notice ' . $event_id . ' for order ' . $order_id . ' (divit order ' . $divit_order_id . ') not applied: ' . $reason);
+
+		if ((int)$order_info['order_status_id']) {
+			$this->model_checkout_order->addHistory(
+				$order_id,
+				(int)$order_info['order_status_id'],
+				'A divit notice (event ' . $event_id . ', divit order ' . ($divit_order_id ?: '-') . ') was not applied: ' . $reason . '. Please check with divit before you ship.',
+				false
+			);
+		}
+
+		$this->response->addHeader('HTTP/1.1 400 Bad Request');
+		$this->response->addHeader('Content-Type: application/json');
+		$this->response->setOutput(json_encode(['status' => 'refused', 'reason' => $reason]));
 	}
 
 	/**

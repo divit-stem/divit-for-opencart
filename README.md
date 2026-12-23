@@ -27,8 +27,10 @@ signed server-to-server webhook.
    marks the order *pending payment*, and redirects the shopper to the divit
    pay URL.
 3. **Webhook** — a public route verifies the `X-DIVIT-SIGNATURE` HMAC on the RAW
-   body, and on `eventId == 2001` (paid) advances the OpenCart order to the
-   configured success status via `model_checkout_order->addHistory()`.
+   body, checks the notice is for a divit order the extension created for that
+   OpenCart order, and on `eventId == 2001` (paid) advances the order to the
+   configured success status via `model_checkout_order->addHistory()`, but only
+   if the paid amount equals the order total in HKD.
 4. **Return** — the shopper's browser return lands on a callback route that
    redirects to the OpenCart success / failure page. Payment truth always comes
    from the signed webhook, never from the browser return.
@@ -152,9 +154,30 @@ The controller:
 - splits each `k=v` pair on the **first `=` only** (the base64 `s1` contains `=`
   padding — splitting on every `=` would corrupt it),
 - recomputes the HMAC and compares with `hash_equals()`,
-- **only then** trusts the JSON: `{ "event": {"eventId": <int>}, "eventData": {"orderID","MerchantRef"} }`.
-- `eventId == 2001` → paid → order advanced to the configured success status.
+- **only then** trusts the JSON: `{ "event": {"eventId": <int>}, "eventData": {"OrderID","MerchantRef","OrderAmount"} }`.
+- refuses the notice unless `OrderID` is a divit order that `confirm()` saved for
+  that OpenCart order (the id in the notice never overwrites the stored one),
+- `eventId == 2001` → paid → order advanced to the configured success status,
+  only if `OrderAmount` (integer cents, `HKD`) equals the order total in HKD.
   `4000` / `4001` → failed/cancelled → order set to Cancelled.
+- A refused notice returns HTTP 400, leaves the order status as it is, and adds
+  an order-history note asking the merchant to check with divit before shipping.
+
+`confirm()` also reads the order total again after divit answers. If it changed
+while the divit order was being created, it shows an error and does not save
+that divit order, so no payment on it can be applied.
+
+> **Store currency not HKD:** the webhook converts the order total to HKD at the
+> store's current rate. If the rate changes between checkout and payment, a
+> correct payment is refused and the merchant sees the note on the order.
+
+## Changelog
+
+- **1.0.1** — the webhook checks the paid amount against the order total and
+  that the notice is for a divit order created for that order; `confirm()`
+  re-checks the order total after creating the divit order. Upgrade: copy the
+  new `upload/extension/divit` files over the old ones. No database change.
+- **1.0.0** — first release.
 
 ## Refunds
 
